@@ -55,6 +55,9 @@ Claude.md
 configure-ollama.sh
 fix-docker.sh
 
+# 本地 Compose，不提交
+/docker-compose.local.yml
+
 # WeChat Mini Program local/private configuration
 miniprogram/project.private.config.json
 

@@ -1,0 +1,56 @@
+services:
+  weknora-lite:
+    image: weknora-lite:z2pro
+    platform: linux/arm64
+    build:
+      context: .
+      # 根目录 .dockerignore 排除了 frontend/，避免其它镜像构建上下文过大。
+      # 这里单独挂一份前端上下文，适用 frontend/.dockerignore。
+      additional_contexts:
+        frontend-src: ./frontend
+      dockerfile_inline: |
+        # syntax=docker/dockerfile:1
+        FROM node:24-bookworm-slim AS frontend
+        WORKDIR /src/frontend
+        COPY --from=frontend-src package.json package-lock.json ./
+        RUN npm ci
+        COPY --from=frontend-src . ./
+        ENV VITE_IS_DOCKER=true
+        ENV NODE_OPTIONS="--max-old-space-size=4096"
+        RUN npm run build
+
+        FROM golang:1.26-bookworm AS builder
+        RUN apt-get update && apt-get install -y --no-install-recommends libsqlite3-dev \
+            && rm -rf /var/lib/apt/lists/*
+        WORKDIR /src
+        COPY . .
+        COPY --from=frontend /src/frontend/dist ./web
+        ENV EDITION=lite CGO_ENABLED=1
+        RUN eval "$$(./scripts/get_version.sh env)" \
+            && LDFLAGS="-w -s $$(./scripts/get_version.sh ldflags)" \
+            && go build -tags sqlite_fts5 -ldflags="$${LDFLAGS}" -o WeKnora-lite ./cmd/server \
+            && mkdir -p /src/jieba-dict \
+            && cp /go/pkg/mod/github.com/yanyiwu/gojieba@*/deps/cppjieba/dict/*.utf8 /src/jieba-dict/ \
+            && test -f /src/jieba-dict/jieba.dict.utf8
+
+        FROM debian:12-slim
+        RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libsqlite3-0 \
+            && rm -rf /var/lib/apt/lists/*
+        WORKDIR /app
+        COPY --from=builder /src/WeKnora-lite ./WeKnora-lite
+        COPY --from=builder /src/web ./web
+        COPY --from=builder /src/config ./config
+        COPY --from=builder /src/migrations ./migrations
+        COPY --from=builder /src/jieba-dict ./jieba-dict
+        ENV WEKNORA_WEB_DIR=/app/web
+        ENV JIEBA_DICT_DIR=/app/jieba-dict
+        EXPOSE 8080
+        CMD ["./WeKnora-lite"]
+    ports:
+      - "18080:8080"
+    env_file:
+      - .env.lite
+    volumes:
+      - ./data:/app/data
+      - ./.env.lite:/app/.env.lite:ro
+    restart: unless-stopped

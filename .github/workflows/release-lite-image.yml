@@ -1,0 +1,62 @@
+name: Release Lite Image
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.9.1)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Build linux/arm64 image
+        run: docker compose -f docker-compose.lite.yml build
+
+      - name: Save image archive
+        run: |
+          TAG="${{ inputs.tag }}"
+          ARCHIVE="weknora-lite_${TAG}_linux_arm64.docker.tar.gz"
+          docker save weknora-lite:z2pro | gzip -1 > "${ARCHIVE}"
+          sha256sum "${ARCHIVE}" > "${ARCHIVE}.sha256"
+          echo "archive=${ARCHIVE}" >> "$GITHUB_ENV"
+
+      - name: Publish to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ inputs.tag }}"
+          ARCHIVE="${archive}"
+          NOTES="$(mktemp)"
+          cat > "${NOTES}" << EOF
+          ## Z2Pro 离线镜像
+
+          镜像名是 \`weknora-lite:z2pro\`（linux/arm64）。这是 \`docker save\` 的压缩包，不是可执行文件压缩包。
+
+          下载后上传到极空间，在设备上导入，不要配置镜像仓库。
+
+          \`\`\`bash
+          docker load -i ${ARCHIVE}
+          docker compose up -d
+          \`\`\`
+
+          Compose 里只写 \`image: weknora-lite:z2pro\` 和 \`pull_policy: never\`，不要带 \`build:\`。
+          EOF
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${ARCHIVE}" "${ARCHIVE}.sha256" --clobber
+          else
+            gh release create "${TAG}" \
+              --target "${GITHUB_SHA}" \
+              --title "WeKnora Lite ${TAG}" \
+              --notes-file "${NOTES}" \
+              "${ARCHIVE}" "${ARCHIVE}.sha256"
+          fi
+
+          echo "Download: https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${ARCHIVE}"
